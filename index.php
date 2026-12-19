@@ -26,7 +26,72 @@
         require_once 'functions.php';
         require_once 'functions.php';
 
+        // NEW: prepared SELECT replaces the hard-coded array
+        require __DIR__ . '/connect.php';
 
+        /* OLD SELECT (replaced by search/filter/pagination below)
+        $stmt = $pdo->prepare(
+            'SELECT r.ResourceID, r.CourseID, r.Title, r.ResourceType, r.URL, r.MainImage,
+                    c.Title AS CourseName
+             FROM Resource r
+             JOIN Course c ON c.CourseID = r.CourseID
+             ORDER BY r.ResourceID DESC'
+        );
+        $stmt->execute();
+        $rows = $stmt->fetchAll();
+        */
+
+        // NEW: search, filter and pagination
+        $search = trim($_GET['q'] ?? '');
+        $filter = trim($_GET['filter'] ?? '');
+        $page = max(1, (int) ($_GET['page'] ?? 1));
+        $perPage = 10;
+
+        $where = [];
+        $params = [];
+
+        if ($search !== '') {
+            $where[] = 'r.Title LIKE :search';
+            $params['search'] = '%' . $search . '%';
+        }
+        if ($filter !== '') {
+            $where[] = 'r.ResourceType = :filter';
+            $params['filter'] = $filter;
+        }
+
+        $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+        $fromSql = ' FROM Resource r JOIN Course c ON c.CourseID = r.CourseID';
+
+        $count = $pdo->prepare('SELECT COUNT(*)' . $fromSql . $whereSql);
+        $count->execute($params);
+        $totalRecords = (int) $count->fetchColumn();
+
+        $totalPages = max(1, (int) ceil($totalRecords / $perPage));
+        $page = min($page, $totalPages);
+        $offset = ($page - 1) * $perPage;
+
+        $sql = 'SELECT r.ResourceID, r.CourseID, r.Title, r.ResourceType, r.URL, r.MainImage,
+                       c.Title AS CourseName'
+             . $fromSql . $whereSql
+             . ' ORDER BY r.ResourceID DESC LIMIT :limit OFFSET :offset';
+
+        $stmt = $pdo->prepare($sql);
+        foreach ($params as $key => $value) {
+            $stmt->bindValue(':' . $key, $value);
+        }
+        $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+        $stmt->execute();
+        $rows = $stmt->fetchAll();
+
+        // options for the filter dropdown
+        $types = $pdo->query(
+            "SELECT DISTINCT ResourceType FROM Resource
+             WHERE ResourceType IS NOT NULL AND ResourceType <> ''
+             ORDER BY ResourceType"
+        )->fetchAll(PDO::FETCH_COLUMN);
+
+        /* OLD ARRAY (replaced by SELECT above)
         $resources = [
             [
                 "title" => "Study Materials",
@@ -81,7 +146,7 @@
             $intermeddiate_Courses = getCoursesByLevel($resources, "Intermidate");
             $courseSummaries = getCourseSummaries($resources);
             $totalWeeks = getTotalWeeks($resources);
-
+        */
 
     ?>
     <!DOCTYPE html>
@@ -110,6 +175,7 @@
                 <a href="#Course">Course</a>
                 <a href="#Contacts">Contacts</a>
                 <a href="#About">About</a>
+                <a href="add.php">Add Resource</a>
             </div>
         </nav>
 
@@ -169,12 +235,32 @@
     <h2>Learning Resources</h2>
     <p>Explore useful materials to improve your knowledge and skills.</p>
 
+    <!-- NEW: search + filter form -->
+    <form method="get" action="index.php#Resources">
+        <input type="search" name="q" placeholder="Search"
+               value="<?= htmlspecialchars($search) ?>">
+
+        <select name="filter">
+            <option value="">All</option>
+            <?php foreach ($types as $t): ?>
+                <option value="<?= htmlspecialchars($t) ?>"
+                    <?= $filter === $t ? 'selected' : '' ?>>
+                    <?= htmlspecialchars($t) ?>
+                </option>
+            <?php endforeach; ?>
+        </select>
+
+        <button type="submit">Search</button>
+        <a href="index.php#Resources">Reset</a>
+    </form>
+
     <div class="learning-layout">
 
         <div class="resource-main">
 
             <div class="resource-grid">
 
+                <?php /* OLD LOOP (replaced by SELECT data)
                 <?php foreach ($beginnerCourses as $resource): ?>
                       <article class="resource-card">
                         <img src="<?= $resource["image"] ?>" alt="<?= $resource["alt"] ?>">
@@ -183,16 +269,56 @@
                       </article>
                     <?php endforeach; ?>
 
-<!--                     <?php foreach ($intermeddiate_Courses as $resource): ?>
+                    <?php foreach ($intermeddiate_Courses as $resource): ?>
                       <article class="resource-card">
                         <img src="<?= $resource["image"] ?>" alt="<?= $resource["alt"] ?>">
                         <h3><?= $resource["title"] ?></h3>
                         <p><?= $resource["description"] ?></p>
                       </article>
-                    <?php endforeach; ?> -->
+                    <?php endforeach; ?>
+                */ ?>
+
+                <!-- NEW: cards from database -->
+                <?php if (!$rows): ?>
+                    <p>No records found.</p>
+                <?php endif; ?>
+
+                <?php foreach ($rows as $row): ?>
+                    <article class="resource-card">
+                        <?php if (!empty($row['MainImage'])): ?>
+                            <img src="uploads/<?= rawurlencode($row['MainImage']) ?>" alt="<?= htmlspecialchars($row['Title']) ?>">
+                        <?php endif; ?>
+                        <h3><?= htmlspecialchars($row['Title']) ?></h3>
+                        <p>Course: <?= htmlspecialchars($row['CourseName']) ?></p>
+                        <p><?= htmlspecialchars($row['ResourceType'] ?? '') ?></p>
+                        <?php if (!empty($row['URL'])): ?>
+                            <a href="<?= htmlspecialchars($row['URL']) ?>" target="_blank" rel="noopener">Open resource</a>
+                        <?php endif; ?>
+                        <a href="edit.php?id=<?= (int) $row['ResourceID'] ?>">Edit</a>
+                        <a href="delete.php?id=<?= (int) $row['ResourceID'] ?>">Delete</a>
+                    </article>
+                <?php endforeach; ?>
+
+                <!-- NEW: page links -->
+                <div class="pagination">
+                <?php
+                for ($i = 1; $i <= $totalPages; $i++) {
+                    $linkParams = ['page' => $i];
+                    if ($search !== '') {
+                        $linkParams['q'] = $search;
+                    }
+                    if ($filter !== '') {
+                        $linkParams['filter'] = $filter;
+                    }
+                    $url = 'index.php?' . http_build_query($linkParams) . '#Resources';
+                    echo '<a href="' . htmlspecialchars($url) . '">' . $i . '</a> ';
+                }
+                ?>
+                </div>
 
                     <!-- 3.2 -->
 
+                    <?php /* OLD (depended on the array)
                     <h2>Course at a Glance</h2>
                         <ul>
                             <?php foreach ($courseSummaries as $summary): ?>
@@ -203,6 +329,16 @@
 
                     <!-- 3.3 -->
                         <p>Total study time: <?= $totalWeeks ?> weeks</p>
+                    */ ?>
+
+                    <!-- NEW: glance + total from database -->
+                    <h2>Resources at a Glance</h2>
+                        <ul>
+                            <?php foreach ($rows as $row): ?>
+                                <li><?= htmlspecialchars($row['Title']) ?> (<?= htmlspecialchars($row['ResourceType'] ?? 'N/A') ?>)</li>
+                            <?php endforeach; ?>
+                        </ul>
+                        <p>Total resources: <?= $totalRecords ?></p>
             </div>
 
         </div>
